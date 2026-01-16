@@ -34,8 +34,6 @@ guild: Guild = None
 def get_db_connection():
     return psycopg2.connect(host="db.homelab.com", database="folkbot", user="folkbot", password=os.getenv('DB_PWD'))
 
-
-
 @bot.event
 async def on_ready():
     logging.log(logging.INFO, f'Successful login as user {bot.user}')
@@ -56,7 +54,7 @@ async def on_ready():
 async def print_db(interaction: discord.Interaction):
     with closing(get_db_connection()) as conn:
         with conn.cursor() as cursor:
-            cursor.execute("SELECT * FROM friend_points")
+            cursor.execute("SELECT * FROM friend_points ORDER BY total DESC")
             rows = cursor.fetchall()
             embed = discord.Embed(
                 title="Friend Point Totals",
@@ -64,11 +62,11 @@ async def print_db(interaction: discord.Interaction):
                 timestamp=discord.utils.utcnow(),
             )
             text = ""
-            for row in rows:
+            for (uid, score) in rows:
                 # Convert the UID into member info
-                member = await guild.fetch_member(row[0])
+                member = await guild.fetch_member(uid)
                 # Write out an entry
-                text += f'**{member.display_name}**: {row[1]}\n'
+                text += f'**{member.display_name}**: {score}\n'
             embed.description = text
             await interaction.response.send_message(embed=embed)
 
@@ -79,6 +77,16 @@ async def print_db(interaction: discord.Interaction):
 )
 async def update_friend_points(interaction: discord.Interaction, user: discord.Member, delta: int):
     logging.log(logging.INFO, f'Attempting to update friend points for {user} by {delta}')
+
+    # Before anything, validate the user. If it's not me, they must be punished!
+    badboy = False
+    logging.log(logging.INFO, f'{interaction.user.id} - {os.getenv("USER_ID")}')
+    if interaction.user.id != int(os.getenv('USER_ID')):
+        # Replace the delta with one, and the user with the original sender
+        user = interaction.user
+        delta = -1
+        badboy = True
+
     with closing(get_db_connection()) as conn:
         with conn.cursor() as cursor:
             # Check if this user exists
@@ -89,7 +97,10 @@ async def update_friend_points(interaction: discord.Interaction, user: discord.M
                 # await interaction.response.send_message(f'Updating friend points for {user}...')
                 cursor.execute("INSERT INTO friend_points (uid, total) VALUES (%s, %s);", (user.id, delta,))
                 conn.commit()
-                await interaction.response.send_message(f'User {user} now has {delta} friend points.')
+                if badboy:
+                    await interaction.response.send_message(f'User {user} now has {delta} friend points because they tried to edit friend points without permission. :middle_finger:')
+                else:
+                    await interaction.response.send_message(f'User {user} now has {delta} friend points.')
 
             elif len(rows) == 1:
                 # We found our user, update
@@ -97,7 +108,11 @@ async def update_friend_points(interaction: discord.Interaction, user: discord.M
                 # await interaction.response.send_message(f'Updating friend points for {user}...')
                 cursor.execute("UPDATE friend_points SET total = %s WHERE uid = %s;", (newval, user.id,))
                 conn.commit()
-                await interaction.response.send_message(f'User {user} now has {newval} friend points.')
+                if badboy:
+                    await interaction.response.send_message(
+                        f'User {user} now has {newval} friend points because they tried to edit friend points without permission. :middle_finger:')
+                else:
+                    await interaction.response.send_message(f'User {user} now has {newval} friend points.')
 
             else:
                 # Something went horribly wrong
